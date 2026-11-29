@@ -36,6 +36,7 @@ from aioquic.quic.configuration import QuicConfiguration
 
 from .certs import generate_selfsigned_cert
 from .quic_parts import ALPN, DrillClientProtocol, DrillServerProtocol, norm_addr
+from .reject_drill import RejectParams, RejectSession, RejectServerProtocol, run_reject_drill
 from .relay import UdpRelay
 
 logger = logging.getLogger("drill.core")
@@ -257,6 +258,16 @@ class DrillCore:
             return "B"
         return None
 
+    def create_server_protocol(self, *args, **kwargs):
+        """QUIC 服务端协议工厂：按当前演练会话类型分派。
+
+        换路演练用 ``DrillServerProtocol``，拒收演练用
+        ``RejectServerProtocol``；两者都在同一个常驻 QUIC server 上服务。
+        """
+        if isinstance(self.session, RejectSession):
+            return RejectServerProtocol(*args, core=self, **kwargs)
+        return DrillServerProtocol(*args, core=self, **kwargs)
+
     # -- lifecycle --------------------------------------------------------------
 
     async def start(self) -> None:
@@ -274,7 +285,7 @@ class DrillCore:
             self.quic_addr[0],
             self.quic_addr[1],
             configuration=config,
-            create_protocol=partial(DrillServerProtocol, core=self),
+            create_protocol=self.create_server_protocol,
         )
         loop = asyncio.get_running_loop()
         self.relay_a = UdpRelay("A", self.quic_addr)
@@ -321,6 +332,10 @@ class DrillCore:
             self.session = None
             self.server_protocol = None
             return result
+
+    async def run_reject_drill(self, params: RejectParams) -> dict:
+        """跑一次拒收演练（两份 256 KiB、同一连接各一条流、共用在途窗口）。"""
+        return await run_reject_drill(self, params)
 
     async def _run_inner(self, session: DrillSession) -> None:
         p = session.params
